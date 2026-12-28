@@ -1,58 +1,52 @@
-# Kernel-r Architecture
+# kernel-r Architecture
 
-## Overview
-
-Kernel-r is a small Rust-based kernel targeted at x86_64. It includes a boot sequence via GRUB, a Rust runtime with minimal init, memory management, interrupt handling with APIC support, simple process scheduling, and basic drivers (serial, VGA, keyboard).
+`kernel-r` is a bare-metal `x86_64` kernel written in Rust, with an assembly boot stub and small freestanding C components (`rbtree.c` and user-space ELF binaries). It boots via GRUB Multiboot2 and runs in QEMU.
 
 ## Boot sequence
 
-- GRUB loads the kernel from `kernel.elf` (Multiboot2 configuration in `iso/boot/grub/grub.cfg`).
-- Early assembly in `src/boot.asm` sets up initial CPU state and jumps to the Rust entry (`lib.rs` / `start`).
+- GRUB loads `kernel.elf` and the `initramfs.tar` module using Multiboot2 (`iso/boot/grub/grub.cfg`).
+- `src/boot.asm` transitions from 32-bit protected mode to 64-bit long mode and transfers control to the Rust entry point (`src/lib.rs`, boot metadata in `src/boot/boot_info.rs`).
+- Architecture-specific CPU setup lives under `src/arch/x86_64/`.
 
-## Memory layout
+## Memory management (`src/mm/`)
 
-- Physical memory is managed by a physical allocator (see `src/allocator.rs`, `src/buddy.rs`, `src/slab.rs`).
-- Virtual memory uses x86_64 paging (see `src/paging.rs`) with a higher-half kernel mapping.
-- `target.json` configures a bare-metal x86_64 target used by the build system.
+- **Paging:** `src/mm/paging.rs` — x86_64 page tables and higher-half kernel mapping.
+- **Physical frames:** `src/mm/buddy.rs` — buddy allocator.
+- **Small objects:** `src/mm/slab.rs` — slab allocator.
+- **Kernel allocator & layout:** `src/mm/allocator.rs` and `src/mm/memory.rs`.
+- Compiled for `x86_64-unknown-none` (`target.json`) with SSE/MMX and red zone disabled.
 
-## Allocator
+## Interrupts & APIC (`src/interrupts/`)
 
-- The project contains multiple allocator components:
-  - Buddy allocator (`src/buddy.rs`) for managing physical frames.
-  - Slab-like allocator (`src/slab.rs`) for small object reuse.
-  - `src/allocator.rs` provides the kernel-facing allocation interface.
+- Interrupt vectors and handlers: `src/interrupts/interrupt.rs`.
+- Local APIC timer/interrupt controller: `src/interrupts/apic.rs`.
+- I/O APIC routing: `src/interrupts/io_apic.rs`.
 
-## Paging and virtual memory
+## Processes, scheduling & syscalls (`src/process/`, `src/sync/`)
 
-- Page table setup and mapping helpers live in `src/paging.rs`.
-- Kernel reserves a virtual region for the higher-half mapping; physical frames are mapped using the page table helpers.
+- Process structures and scheduling: `src/process/process.rs` (backed by a freestanding C red-black tree in `src/rbtree.c`).
+- System call interface for Ring 3 execution: `src/process/syscall.rs`.
+- Synchronization, queues, and IPC: `src/sync/sync.rs`, `src/sync/queue.rs`, `src/sync/ipc.rs`.
 
-## Interrupts and APIC
+## Filesystem & user-space (`src/fs/`, `src/*.c`)
 
-- Local APIC / I/O APIC support in `src/apic.rs` and `src/io_apic.rs`.
-- Interrupt vectors and handlers are defined in `src/interrupt.rs`.
+- **VFS & initramfs:** `src/fs/vfs.rs` and `src/fs/tar.rs` mount the read-only USTAR `initramfs.tar` passed by GRUB.
+- **User-space ELF binaries:** `src/sh.c` (interactive shell with `help`, `echo`, `clear`, `ls`, `cat`, `pwd`, `cd`, `exit`, plus running ELFs), `src/dummy.c`, and `src/child.c`.
 
-## Processes and scheduling
+## Drivers (`src/drivers/`)
 
-- Basic process structures and scheduler are provided in `src/process.rs`.
-- Inter-process queues and message passing live in `src/queue.rs`.
+- Console output: `src/drivers/vga_buffer.rs`
+- Serial I/O: `src/drivers/serial.rs`
+- Keyboard input: `src/drivers/keyboard.rs`
+- QEMU exit/debug helper: `src/drivers/qemu.rs`
 
-## Drivers and subsystems
+## Build & release
 
-- Console/graphics: `src/vga_buffer.rs`
-- Serial: `src/serial.rs`
-- Keyboard: `src/keyboard.rs`
-- Timer / scheduler integrations: `src/apic.rs` and `src/interrupt.rs`
+- `./build.sh` assembles `src/boot.asm` (`nasm`), compiles the C objects and user-space ELFs (`clang`), builds the Rust kernel (`cargo` using `rust-toolchain.toml`), links `target/kernel.elf` (`ld.lld`), packs `initramfs.tar`, and builds `kernel.iso` (`grub-mkrescue`).
+- `./build.sh --run` boots `kernel.iso` in QEMU with KVM.
+- `./build.sh --test` runs kernel tests with serial output and `isa-debug-exit`.
+- Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds and attaches `kernel.iso` and `kernel.elf` to the GitHub Release.
 
-## Build and release
+## License
 
-- Build script: `./build.sh` (links with LLD and creates `kernel.elf` and `kernel.iso`).
-- Release artifacts to attach: `kernel.iso`, `kernel.elf`.
-- Recommended: publish checksums (SHA256) alongside release artifacts.
-
-## Extensibility
-
-- To add a new architecture, create an `arch/` subdirectory with an appropriate `target.json` and adapt `build.sh`.
-
----
-
+GPL-2.0 — see `LICENSE`.
